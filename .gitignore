@@ -1,0 +1,14 @@
+# Native prebuilt binaries (downloaded via ai-development/download_dependencies.py)
+OrionNavigator/app/src/main/cpp/ncnn-android-vulkan/
+OrionNavigator/app/src/main/cpp/opencv-mobile/
+OrionNavigator/app/.cxx/
+OrionNavigator/app/build/
+OrionNavigator/build/
+.vscode/
+
+# Python AI caches & downloads
+ai-development/downloads/
+ai-development/*.pt
+ai-development/yolo26n_ncnn_model/
+ai-development/__pycache__/
+**/__pycache__/

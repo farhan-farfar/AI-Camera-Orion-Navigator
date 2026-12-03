@@ -1,6 +1,5 @@
 #include "yolo_detector.h"
 #include <android/log.h>
-#include <opencv2/imgproc/imgproc.hpp>
 #include <algorithm>
 #include <cmath>
 
@@ -36,7 +35,7 @@ bool YoloDetector::loadModel(AAssetManager* assetManager, const char* modelDir) 
     net.opt.use_packing_layout = true;
     net.opt.use_fp16_packed = true;
     net.opt.use_fp16_storage = true;
-    net.opt.use_fp16_arithmetic = true;
+    net.opt.use_fp16_arithmetic = false; // Keep FP32 arithmetic for accurate box decoding
 
     int retParam = net.load_param(assetManager, paramPath.c_str());
     if (retParam != 0) {
@@ -57,57 +56,51 @@ bool YoloDetector::loadModel(AAssetManager* assetManager, const char* modelDir) 
     return true;
 }
 
-cv::Mat YoloDetector::letterbox(const cv::Mat& src, int targetSize, float& scale, int& padW, int& padH) {
-    int srcW = src.cols;
-    int srcH = src.rows;
+std::vector<DetectionObject> YoloDetector::detectRgba(
+    const unsigned char* rgbaPixels,
+    int srcW,
+    int srcH,
+    int stride,
+    float confThreshold,
+    float nmsThreshold
+) {
+    std::vector<DetectionObject> objects;
+    if (!loaded || !rgbaPixels || srcW <= 0 || srcH <= 0) {
+        return objects;
+    }
 
-    scale = std::min((float)targetSize / (float)srcW, (float)targetSize / (float)srcH);
-    int newW = (int)std::round((float)srcW * scale);
-    int newH = (int)std::round((float)srcH * scale);
+    // Letterbox calculation preserving aspect ratio
+    float scale = std::min((float)inputSize / (float)srcW, (float)inputSize / (float)srcH);
+    int newW = std::max(1, (int)std::round((float)srcW * scale));
+    int newH = std::max(1, (int)std::round((float)srcH * scale));
 
-    cv::Mat resized;
-    cv::resize(src, resized, cv::Size(newW, newH), 0, 0, cv::INTER_LINEAR);
+    int padW = (inputSize - newW) / 2;
+    int padH = (inputSize - newH) / 2;
+    int padRight = inputSize - newW - padW;
+    int padBottom = inputSize - newH - padH;
 
-    padW = (targetSize - newW) / 2;
-    padH = (targetSize - newH) / 2;
-    int padRight = targetSize - newW - padW;
-    int padBottom = targetSize - newH - padH;
+    // Convert RGBA -> RGB and resize proportionally in a single NCNN pass
+    ncnn::Mat resized = ncnn::Mat::from_pixels_resize(
+        rgbaPixels,
+        ncnn::Mat::PIXEL_RGBA2RGB,
+        srcW,
+        srcH,
+        stride,
+        newW,
+        newH
+    );
 
-    cv::Mat boxed;
-    cv::copyMakeBorder(
+    // Pad with gray (114) to target inputSize x inputSize
+    ncnn::Mat in;
+    ncnn::copy_make_border(
         resized,
-        boxed,
+        in,
         padH,
         padBottom,
         padW,
         padRight,
-        cv::BORDER_CONSTANT,
-        cv::Scalar(114, 114, 114)
-    );
-
-    return boxed;
-}
-
-std::vector<DetectionObject> YoloDetector::detect(const cv::Mat& rgbImage, float confThreshold, float nmsThreshold) {
-    std::vector<DetectionObject> objects;
-    if (!loaded || rgbImage.empty()) {
-        return objects;
-    }
-
-    int srcW = rgbImage.cols;
-    int srcH = rgbImage.rows;
-
-    float scale = 1.0f;
-    int padW = 0;
-    int padH = 0;
-    cv::Mat boxed = letterbox(rgbImage, inputSize, scale, padW, padH);
-
-    // Convert OpenCV RGB Mat to NCNN Mat
-    ncnn::Mat in = ncnn::Mat::from_pixels(
-        boxed.data,
-        ncnn::Mat::PIXEL_RGB,
-        boxed.cols,
-        boxed.rows
+        ncnn::BORDER_CONSTANT,
+        114.f
     );
 
     const float norm_vals[3] = {1 / 255.f, 1 / 255.f, 1 / 255.f};
@@ -116,7 +109,6 @@ std::vector<DetectionObject> YoloDetector::detect(const cv::Mat& rgbImage, float
     ncnn::Extractor ex = net.create_extractor();
     ex.set_num_threads(4);
 
-    // Try standard NCNN layer names for YOLO
     int retIn = ex.input("in0", in);
     if (retIn != 0) {
         ex.input("images", in);
@@ -150,11 +142,10 @@ void YoloDetector::generateProposals(
     int srcW,
     int srcH
 ) {
-    // YOLO raw output is 84 x N or N x 84
     const int numClasses = 80;
 
     if (out.h == 84) {
-        // Shape: (num_candidates, 84) where out.w = num_candidates, out.h = 84
+        // Shape: (84, num_candidates) where out.w = num_candidates, out.h = 84
         int numCandidates = out.w;
         for (int i = 0; i < numCandidates; ++i) {
             float maxScore = 0.f;
@@ -179,7 +170,6 @@ void YoloDetector::generateProposals(
                 float x2 = (cx + w / 2.f - (float)padW) / scale;
                 float y2 = (cy + h / 2.f - (float)padH) / scale;
 
-                // Clip to bounds
                 x1 = std::max(0.0f, std::min(x1, (float)srcW));
                 y1 = std::max(0.0f, std::min(y1, (float)srcH));
                 x2 = std::max(0.0f, std::min(x2, (float)srcW));
@@ -198,7 +188,6 @@ void YoloDetector::generateProposals(
             }
         }
     } else if (out.w == 84) {
-        // Shape: (84, num_candidates) where out.h = num_candidates, out.w = 84
         int numCandidates = out.h;
         for (int i = 0; i < numCandidates; ++i) {
             const float* rowPtr = out.row(i);
@@ -276,7 +265,6 @@ void YoloDetector::nms(std::vector<DetectionObject>& objects, float nmsThreshold
 
         for (size_t j = i + 1; j < objects.size(); ++j) {
             if (suppressed[j]) continue;
-            // Class-specific NMS
             if (objects[i].classId == objects[j].classId) {
                 float iou = intersectionOverUnion(objects[i], objects[j]);
                 if (iou > nmsThreshold) {

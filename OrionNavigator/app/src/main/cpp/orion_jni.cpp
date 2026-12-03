@@ -2,8 +2,6 @@
 #include <android/bitmap.h>
 #include <android/asset_manager_jni.h>
 #include <android/log.h>
-#include <opencv2/core/core.hpp>
-#include <opencv2/imgproc/imgproc.hpp>
 #include <vector>
 #include <memory>
 #include "yolo_detector.h"
@@ -58,8 +56,8 @@ Java_com_orion_navigator_ai_NativeInference_nativeDetect(
     JNIEnv* env,
     jobject /* thiz */,
     jobject bitmap,
-    jint width,
-    jint height,
+    jint /* width */,
+    jint /* height */,
     jfloat threshold
 ) {
     if (!g_detector || !g_detector->isLoaded()) {
@@ -89,13 +87,15 @@ Java_com_orion_navigator_ai_NativeInference_nativeDetect(
         return nullptr;
     }
 
-    cv::Mat rgba(info.height, info.width, CV_8UC4, pixels);
-    cv::Mat rgb;
-    cv::cvtColor(rgba, rgb, cv::COLOR_RGBA2RGB);
+    std::vector<DetectionObject> objects = g_detector->detectRgba(
+        static_cast<const unsigned char*>(pixels),
+        static_cast<int>(info.width),
+        static_cast<int>(info.height),
+        static_cast<int>(info.stride),
+        threshold
+    );
 
     AndroidBitmap_unlockPixels(env, bitmap);
-
-    std::vector<DetectionObject> objects = g_detector->detect(rgb, threshold);
 
     if (objects.empty()) {
         return nullptr;

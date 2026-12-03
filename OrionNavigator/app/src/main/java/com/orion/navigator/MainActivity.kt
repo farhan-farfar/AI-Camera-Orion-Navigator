@@ -172,9 +172,11 @@ class MainActivity : AppCompatActivity() {
                 binding.tvStatus.text = getString(R.string.status_analyzing)
                 speechManager.speak(getString(R.string.tts_analyzing))
 
-                // Perform inference
+                // Perform inference (ensure model is initialized if user captures quickly)
                 val results: List<DetectionResult> = withContext(Dispatchers.Default) {
                     if (!ObjectDetector.isModelAvailable(this@MainActivity) || !objectDetector.isNativeLibraryLoaded()) {
+                        null
+                    } else if (!objectDetector.isModelLoaded() && !objectDetector.init(assets)) {
                         null
                     } else {
                         objectDetector.detect(capturedBitmap)

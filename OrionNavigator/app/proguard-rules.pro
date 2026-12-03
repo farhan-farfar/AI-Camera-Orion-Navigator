@@ -1,12 +1,8 @@
-# Add project specific ProGuard rules here.
+# Keep JNI and NCNN native methods
+-keepclasseswithmembernames class * {
+    native <methods>;
+}
 
-# NCNN native methods
+-keep class com.orion.navigator.ai.NativeInference { *; }
+-keep class com.orion.navigator.ai.DetectionResult { *; }
 -keep class com.tencent.ncnn.** { *; }
--keepclassmembers class * {
-    native <methods>;
-}
-
-# Keep NCNN JNI classes
--keep class com.orion.navigator.** {
-    native <methods>;
-}
